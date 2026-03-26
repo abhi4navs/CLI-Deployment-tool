@@ -1,0 +1,117 @@
+# Deployer — CLI Deployment Configuration
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# This is an example deployment configuration file.
+# Modify the servers, steps, and health checks to match your environment.
+
+name: "my-web-app"
+description: "Deploy the web application to production servers"
+
+# ─── Target Servers ─────────────────────────────────────────
+servers:
+  - name: "web-01"
+    host: "192.168.1.10"
+    port: 22
+    user: "deploy"
+    key_path: "~/.ssh/id_rsa"
+    tags: ["web", "primary"]
+
+  - name: "web-02"
+    host: "192.168.1.11"
+    port: 22
+    user: "deploy"
+    key_path: "~/.ssh/id_rsa"
+    tags: ["web", "secondary"]
+
+# ─── Pre-Deploy Steps ──────────────────────────────────────
+# Run before the main deployment (e.g., backup, maintenance mode)
+pre_deploy:
+  - name: "Create backup"
+    command: "tar -czf /tmp/app-backup-$(date +%Y%m%d%H%M%S).tar.gz /var/www/app"
+    timeout: "2m"
+
+  - name: "Enable maintenance mode"
+    command: "touch /var/www/app/maintenance.flag"
+    timeout: "10s"
+
+# ─── Deploy Steps ──────────────────────────────────────────
+# Main deployment commands
+deploy:
+  - name: "Pull latest code"
+    command: "cd /var/www/app && git pull origin main"
+    timeout: "2m"
+
+  - name: "Install dependencies"
+    command: "cd /var/www/app && npm install --production"
+    timeout: "5m"
+
+  - name: "Run database migrations"
+    command: "cd /var/www/app && npm run migrate"
+    timeout: "3m"
+    tags: ["primary"]  # Only run migrations on primary server
+
+  - name: "Build application"
+    command: "cd /var/www/app && npm run build"
+    timeout: "5m"
+
+  - name: "Restart application"
+    command: "sudo systemctl restart my-web-app"
+    timeout: "30s"
+
+# ─── Post-Deploy Steps ─────────────────────────────────────
+# Run after successful deployment (e.g., cleanup, notifications)
+post_deploy:
+  - name: "Disable maintenance mode"
+    command: "rm -f /var/www/app/maintenance.flag"
+    timeout: "10s"
+
+  - name: "Clear cache"
+    command: "cd /var/www/app && npm run cache:clear"
+    timeout: "30s"
+    continue_on: "always"  # Continue even if this step fails
+
+  - name: "Send deployment notification"
+    command: "curl -s -X POST https://hooks.slack.com/services/YOUR/WEBHOOK/URL -d '{\"text\":\"Deployment complete!\"}'"
+    timeout: "15s"
+    continue_on: "always"
+
+# ─── Health Checks ──────────────────────────────────────────
+# Verify services are healthy after deployment
+health_check:
+  enabled: true
+  retries: 5
+  interval: "3s"
+  checks:
+    - name: "HTTP endpoint"
+      type: "http"
+      endpoint: "http://192.168.1.10:3000/health"
+      expected_status: 200
+      timeout: "5s"
+
+    - name: "Application port"
+      type: "tcp"
+      endpoint: "192.168.1.10:3000"
+      timeout: "3s"
+
+    - name: "Database connection"
+      type: "tcp"
+      endpoint: "192.168.1.10:5432"
+      timeout: "3s"
+
+# ─── Rollback Steps ────────────────────────────────────────
+# Executed in REVERSE order if deployment fails
+rollback:
+  - name: "Stop application"
+    command: "sudo systemctl stop my-web-app"
+    timeout: "30s"
+
+  - name: "Restore from backup"
+    command: "cd /var/www && tar -xzf $(ls -t /tmp/app-backup-*.tar.gz | head -1) -C /"
+    timeout: "3m"
+
+  - name: "Restart application with old version"
+    command: "sudo systemctl start my-web-app"
+    timeout: "30s"
+
+  - name: "Disable maintenance mode"
+    command: "rm -f /var/www/app/maintenance.flag"
+    timeout: "10s"
